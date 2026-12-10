@@ -81,10 +81,18 @@
   const view = (html) => `<div class="view">${html}</div>`;
   const crumbs = (items) => `<div class="crumbs">${items.map(([t, h]) => (h ? `<a href="${h}">${esc(t)}</a>` : `<span>${esc(t)}</span>`)).join('<span>›</span>')}</div>`;
 
+  const IMG = DB.images || {};
+  const photo = (m, cls = '') => {
+    const im = IMG[m.id]; const c = CAT[m.cat] || {};
+    return `<div class="ph ${cls}${im ? '' : ' noimg'}">${im ? `<img src="${esc(im.src)}" alt="${esc(m.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('noimg');this.remove()">` : ''}<span class="ph-ic">${icon(c.icon)}</span></div>`;
+  };
+  const photoCredit = (m) => { const im = IMG[m.id]; return im ? `<p class="tiny ph-credit">Фото: ${im.page ? `<a href="${esc(im.page)}" target="_blank" rel="noopener">${esc(im.author || 'Wikimedia Commons')}</a>` : esc(im.author || '')}${im.license ? ', ' + esc(im.license) : ''}, Wikimedia Commons${im.similar ? ' · на фото схожа модель (' + esc(im.similar) + ')' : ''}</p>` : ''; };
+
   function modelCard(m) {
     const c = CAT[m.cat];
     const keys = (c.key || []).map((k) => m.specs && m.specs[k] ? `<li>${esc(m.specs[k])}</li>` : '').join('');
     return `<a class="card link model-card" href="#/model/${m.id}">
+      ${photo(m, 'ph-card')}
       <div class="top"><h3>${esc(m.name)}</h3>${m.isNew ? '<span class="badge new">Новинка</span>' : m.badge ? `<span class="badge">${esc(m.badge)}</span>` : ''}</div>
       ${m.tagline ? `<div class="meta">${esc(m.tagline)}</div>` : ''}
       ${keys ? `<ul class="keyspecs">${keys}</ul>` : ''}
@@ -260,7 +268,10 @@
       <div class="eyebrow">${esc(m.gen || c.name)}${m.year && !String(m.gen || '').includes(m.year) ? ' · ' + m.year : ''}</div>
       <h1>${esc(m.name)} ${m.isNew ? '<span class="badge new">Новинка</span>' : ''}</h1>
       ${m.tagline ? `<p class="lead">${esc(m.tagline)}</p>` : ''}
-      <div class="kpi" style="margin:14px 0 22px"><span class="tile-num">${m.price ? fmtPrice(m.price) : '—'}</span><span class="muted small">${m.price ? 'мінімальна ціна на jabko.ua' : ''}</span></div>
+      <div class="model-hero">${photo(m, 'ph-hero')}<div>
+      <div class="kpi" style="margin:4px 0 14px"><span class="tile-num">${m.price ? fmtPrice(m.price) : '—'}</span><span class="muted small">${m.price ? 'мінімальна ціна на jabko.ua' : ''}</span></div>
+      <div class="btn-row" style="margin-bottom:8px"><a class="btn" href="#/compare?m=${m.id}">Порівняти з іншою технікою</a></div>
+      ${photoCredit(m)}</div></div>
 
       <div class="two-col">
         <div class="stack">
@@ -277,36 +288,89 @@
 
       ${terms.length ? `<section class="section"><div class="section-head"><h2>Розберись у термінах</h2></div><div class="chips">${terms.map((t) => `<a class="chip" href="#/term/${t.id}">${esc(t.term)}</a>`).join('')}</div></section>` : ''}
       ${cmps.length ? `<section class="section"><div class="section-head"><h2>Порівняння з цією моделлю</h2></div><div class="grid grid-2">${cmps.map((x) => `<a class="card link" href="#/compare/${x.id}"><h3>${esc(x.title)}</h3></a>`).join('')}</div></section>` : ''}
-      ${siblings.length ? `<section class="section"><div class="section-head"><h2>Порівняти з…</h2></div><div class="chips">${siblings.slice(0, 14).map((s) => `<a class="chip" href="#/compare?c=${m.cat}&m=${m.id},${s.id}">${esc(s.name)}</a>`).join('')}</div></section>` : ''}
+      ${siblings.length ? `<section class="section"><div class="section-head"><h2>Порівняти з…</h2></div><div class="chips">${siblings.slice(0, 14).map((s) => `<a class="chip" href="#/compare?m=${m.id},${s.id}">${esc(s.name)}</a>`).join('')}</div></section>` : ''}
     `);
   };
 
   /* ---------- Порівняння ---------- */
   const num = (v) => { const m = String(v || '').replace(/\s/g, '').replace(',', '.').match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : NaN; };
+  function specKeysFor(ms) {
+    const order = []; const lab = {}; const better = {};
+    uniq(ms.map((m) => m.cat)).forEach((cid) => (CAT[cid].specs || []).forEach((s) => { if (!(s.k in lab)) { lab[s.k] = s.label; better[s.k] = s.better; order.push(s.k); } }));
+    ms.forEach((m) => Object.keys(m.specs || {}).forEach((k) => { if (!(k in lab)) { lab[k] = (DB.specLabels && DB.specLabels[k]) || k; order.push(k); } }));
+    return order.filter((k) => ms.some((m) => m.specs && m.specs[k])).map((k) => ({ k, label: lab[k], better: better[k] }));
+  }
+  const specVal = (m, k) => (m.specs && m.specs[k]) || '';
+  function bestIndex(nums, better) {
+    if (!better || nums.length < 2 || !nums.every((n) => !isNaN(n))) return -1;
+    const t = better === 'low' ? Math.min(...nums) : Math.max(...nums);
+    return nums.filter((n) => n === t).length === 1 ? nums.indexOf(t) : -1;
+  }
+
   function compareTable(ids, onlyDiff) {
     const ms = ids.map((id) => MOD[id]).filter(Boolean);
     if (!ms.length) return '';
-    const c = CAT[ms[0].cat];
-    const keys = (c.specs || []).filter((s) => ms.some((m) => m.specs && m.specs[s.k]));
-    const extraKeys = uniq(ms.flatMap((m) => Object.keys(m.specs || {}))).filter((k) => !(c.specs || []).some((s) => s.k === k));
+    const mixed = uniq(ms.map((m) => m.cat)).length > 1;
     const rows = [];
-    const priceVals = ms.map((m) => m.price || NaN);
-    rows.push({ label: 'Ціна від', vals: ms.map((m) => (m.price ? fmtPrice(m.price) : '—')), nums: priceVals, better: 'low' });
-    keys.forEach((s) => rows.push({ label: s.label, vals: ms.map((m) => (m.specs && m.specs[s.k]) || '—'), nums: ms.map((m) => num(m.specs && m.specs[s.k])), better: s.better }));
-    extraKeys.forEach((k) => rows.push({ label: (DB.specLabels && DB.specLabels[k]) || k, vals: ms.map((m) => (m.specs && m.specs[k]) || '—') }));
+    rows.push({ label: 'Ціна від', vals: ms.map((m) => (m.price ? fmtPrice(m.price) : '—')), nums: ms.map((m) => m.price || NaN), better: 'low' });
+    if (mixed) rows.push({ label: 'Категорія', vals: ms.map((m) => CAT[m.cat].name) });
+    specKeysFor(ms).forEach((s) => rows.push({ label: s.label, vals: ms.map((m) => specVal(m, s.k) || '—'), nums: ms.map((m) => num(specVal(m, s.k))), better: mixed ? null : s.better }));
     const body = rows.map((r) => {
       const same = uniq(r.vals).length === 1;
       if (onlyDiff && same) return '';
-      let best = -1;
-      if (r.better && ms.length > 1 && r.nums.every((n) => !isNaN(n))) {
-        const target = r.better === 'low' ? Math.min(...r.nums) : Math.max(...r.nums);
-        if (r.nums.filter((n) => n === target).length === 1) best = r.nums.indexOf(target);
-      }
+      const best = r.nums ? bestIndex(r.nums, r.better) : -1;
       return `<tr class="${same ? 'same' : ''}"><td>${esc(r.label)}</td>${r.vals.map((v, i) => `<td class="${i === best ? 'best' : ''}">${esc(v)}</td>`).join('')}</tr>`;
     }).join('');
     const listRow = (label, f) => (ms.some((m) => m[f]) ? `<tr><td>${label}</td>${ms.map((m) => `<td>${m[f] ? (Array.isArray(m[f]) ? `<ul>${m[f].map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : esc(m[f])) : '—'}</td>`).join('')}</tr>` : '');
-    return `<div class="table-wrap"><table class="cmp"><thead><tr><th></th>${ms.map((m) => `<th><a href="#/model/${m.id}">${esc(m.name)}</a></th>`).join('')}</tr></thead><tbody>${body}${listRow('Переваги', 'pros')}${listRow('Недоліки', 'cons')}${listRow('Кому підійде', 'forWhom')}</tbody></table></div>
-    <p class="tiny" style="margin-top:8px">✓ — найкраще значення в рядку (де це можна порахувати). Сірим — однакові параметри.</p>`;
+    return `<div class="table-wrap"><table class="cmp"><thead><tr><th></th>${ms.map((m) => `<th><a class="cmp-head" href="#/model/${m.id}">${photo(m, 'ph-th')}<span>${esc(m.name)}</span></a></th>`).join('')}</tr></thead><tbody>${body}${listRow('Переваги', 'pros')}${listRow('Що врахувати', 'cons')}${listRow('Кому підійде', 'forWhom')}</tbody></table></div>
+    <p class="tiny" style="margin-top:8px">${mixed ? 'Різні категорії: порівнюються всі параметри, «—» означає, що параметр до цієї техніки не застосовується. ' : '✓ — найкраще значення в рядку (де це можна порахувати). '}Сірим — однакові параметри.</p>`;
+  }
+
+  /* Відмінності простими словами — генеруються автоматично для будь-якого набору моделей */
+  function diffSummary(ids) {
+    const ms = ids.map((id) => MOD[id]).filter(Boolean);
+    if (ms.length < 2) return '';
+    const mixed = uniq(ms.map((m) => m.cat)).length > 1;
+    const out = [];
+    const priced = ms.filter((m) => m.price);
+    if (priced.length >= 2) {
+      const s = priced.slice().sort((a, b) => a.price - b.price); const lo = s[0], hi = s[s.length - 1];
+      out.push(hi.price > lo.price
+        ? `<li><b>Ціна.</b> Найдоступніший — ${esc(lo.name)} (від ${fmtPrice(lo.price)}). ${esc(hi.name)} дорожчий на ${fmtPrice(hi.price - lo.price)} (+${Math.round((hi.price / lo.price - 1) * 100)}%).</li>`
+        : `<li><b>Ціна</b> однакова — від ${fmtPrice(lo.price)}.</li>`);
+    }
+    if (mixed) out.push(`<li><b>Тип техніки.</b> ${ms.map((m) => `${esc(m.name)} — ${esc(CAT[m.cat].name)}`).join('; ')}. Це різні категорії, тому важливіше не «що краще», а яке завдання клієнта закриває кожна.</li>`);
+    const same = []; let skipped = 0;
+    specKeysFor(ms).forEach((s) => {
+      const vals = ms.map((m) => specVal(m, s.k));
+      if (vals.filter(Boolean).length < 2) { skipped++; return; }
+      if (vals.every(Boolean) && uniq(vals).length === 1) { same.push(`${s.label}: ${vals[0]}`); return; }
+      const best = mixed ? -1 : bestIndex(vals.map(num), s.better);
+      out.push(`<li><b>${esc(s.label)}</b>${best >= 0 ? ` <span class="badge good">краще: ${esc(ms[best].name)}</span>` : ''}<ul class="dv">${ms.map((m, i) => `<li><span class="dn">${esc(m.name)}</span>${vals[i] ? esc(vals[i]) : '<span class="muted">—</span>'}</li>`).join('')}</ul></li>`);
+    });
+    const uniquePros = ms.filter((m) => m.pros && m.pros.length);
+    return `<div class="panel prose diff-sum">
+      <h3 style="margin-top:0">Відмінності простими словами</h3>
+      <ul class="diff-list">${out.join('')}</ul>
+      ${skipped ? `<p class="small muted">Ще ${skipped} параметр(ів) є лише в одній з моделей — їх видно в таблиці вище.</p>` : ''}
+      ${uniquePros.length ? `<h4>Чим кожна виділяється</h4><div class="grid grid-${Math.min(ms.length, 2)}">${ms.map((m) => `<div class="mini-card"><b>${esc(m.name)}</b>${m.pros ? `<ul class="pros">${m.pros.slice(0, 3).map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}${m.cons && m.cons[0] ? `<ul class="cons"><li>${esc(m.cons[0])}</li></ul>` : ''}</div>`).join('')}</div>` : ''}
+      ${ms.some((m) => m.forWhom) ? `<h4>Кому що радити</h4><ul>${ms.filter((m) => m.forWhom).map((m) => `<li><b>${esc(m.name)}</b> — ${esc(m.forWhom)}</li>`).join('')}</ul>` : ''}
+      ${same.length ? `<details class="reveal"><summary>Що в них однакове (${same.length})</summary><ul>${same.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
+    </div>`;
+  }
+
+  const CMPF = { q: '', cat: '' };
+  const normQ = (s) => String(s || '').toLowerCase().replace(/[\s\-–]+/g, ' ').trim();
+  const cmpKey = (m) => normQ([m.name, m.aka, CAT[m.cat].name, m.gen].join(' '));
+  const cmpVisible = (m) => { const q = normQ(CMPF.q); return (!CMPF.cat || m.cat === CMPF.cat) && (!q || q.split(' ').every((w) => cmpKey(m).includes(w))); };
+  function cmpFilter() {
+    const q = normQ(CMPF.q);
+    let shown = 0;
+    $$('.cmp-pool [data-cmp]').forEach((b) => {
+      const ok = (!CMPF.cat || b.dataset.cat === CMPF.cat) && (!q || q.split(' ').every((w) => b.dataset.k.includes(w)));
+      b.hidden = !ok; if (ok) shown++;
+    });
+    const e = $('#cmp-empty'); if (e) e.hidden = shown > 0;
   }
 
   R.compare = (presetId, q) => {
@@ -319,35 +383,50 @@
         <label class="toggle" style="margin:6px 0 14px"><input type="checkbox" data-action="diffonly" ${q.diff ? 'checked' : ''}> Показати лише відмінності</label>
         <div id="cmp-table">${compareTable(x.models, !!q.diff)}</div>
         <section class="section"><div class="panel prose">
-          <h3 style="margin-top:0">Простими словами</h3>
+          <h3 style="margin-top:0">Висновок експерта</h3>
           <p>${esc(x.verdict)}</p>
           ${x.points ? `<h4>Головні відмінності</h4><ul>${x.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
           ${x.who ? `<h4>Кому що радити</h4><ul>${x.who.map(([id, t]) => `<li><b>${esc(MOD[id] ? MOD[id].name : id)}</b> — ${esc(t)}</li>`).join('')}</ul>` : ''}
           ${x.phrase ? `<div class="callout good"><strong>Фраза для клієнта</strong>«${esc(x.phrase)}»</div>` : ''}
         </div></section>
-        <div class="btn-row" style="margin-top:18px"><a class="btn secondary" href="#/compare?c=${x.cat}&m=${x.models.join(',')}">Відкрити в конструкторі</a></div>
+        <section class="section">${diffSummary(x.models)}</section>
+        <div class="btn-row" style="margin-top:18px"><a class="btn secondary" href="#/compare?m=${x.models.join(',')}">Змінити набір моделей</a></div>
       `);
     }
-    const cid = q.c && CAT[q.c] ? q.c : (DB.comparisons[0] || {}).cat || CATS[0].id;
-    const ms = modelsOf(cid);
-    let sel = (q.m || '').split(',').filter((id) => MOD[id] && MOD[id].cat === cid);
-    if (!sel.length) sel = ms.slice(0, 2).map((m) => m.id);
-    const presets = DB.comparisons;
-    const catsWithModels = CATS.filter((c) => modelsOf(c.id).length > 1);
+    let sel = uniq((q.m || '').split(',').filter((id) => MOD[id])).slice(0, 4);
+    if (!q.m && q.c && CAT[q.c]) sel = modelsOf(q.c).slice(0, 2).map((m) => m.id);
+    CMPF.cat = q.c && CAT[q.c] ? q.c : sel.length ? MOD[sel[0]].cat : '';
+    const presetHit = DB.comparisons.find((x) => x.models.length === sel.length && x.models.every((id) => sel.includes(id)));
+    const related = DB.comparisons.filter((x) => sel.some((id) => x.models.includes(id)) && x !== presetHit).slice(0, 6);
+    const catsWithModels = CATS.filter((c) => modelsOf(c.id).length);
     return view(`
       <div class="eyebrow">Порівняння</div>
-      <h1>Порівняй моделі</h1>
-      <p class="lead">Обери категорію і до 4 моделей. Таблиця підсвітить кращі значення, а в готових порівняннях є пояснення людською мовою.</p>
-      <section class="section" style="margin-top:24px">
-        <h4>Готові порівняння з поясненням</h4>
-        <div class="chips scroll">${presets.map((x) => `<a class="chip" href="#/compare/${x.id}">${esc(x.title)}</a>`).join('')}</div>
+      <h1>Порівняй будь-яку техніку</h1>
+      <p class="lead">До 4 моделей з будь-яких категорій: два Dyson, iPhone проти Galaxy чи навіть PS5 проти Steam Deck. Під таблицею — відмінності простими словами.</p>
+
+      <section class="section" style="margin-top:22px">
+        <div class="cmp-picked">${sel.length ? sel.map((id) => `<button class="pick" data-cmp="${id}" title="Прибрати">${photo(MOD[id], 'ph-pick')}<span>${esc(MOD[id].name)}</span><i aria-hidden="true">×</i></button>`).join('') : ''}${sel.length < 4 ? `<div class="pick add"><span>${sel.length ? 'Додай ще модель нижче' : 'Обери моделі нижче'}</span></div>` : ''}</div>
+        <input id="cmp-q" class="cmp-search" type="search" placeholder="Знайди модель: Dyson, iPhone 17, PS5, Garmin…" value="${esc(CMPF.q)}" autocomplete="off">
+        <div class="chips scroll" style="margin:12px 0">
+          <button class="chip ${!CMPF.cat ? 'on' : ''}" data-cmpcat="">Усі</button>
+          ${catsWithModels.map((c) => `<button class="chip ${c.id === CMPF.cat ? 'on' : ''}" data-cmpcat="${c.id}">${esc(c.name)}</button>`).join('')}
+        </div>
+        <div class="chips cmp-pool">${MODELS.map((m) => `<button class="chip ${sel.includes(m.id) ? 'on' : ''}" ${cmpVisible(m) ? '' : 'hidden'} data-cmp="${m.id}" data-cat="${m.cat}" data-k="${esc(cmpKey(m))}">${esc(m.name)}</button>`).join('')}</div>
+        <p id="cmp-empty" class="muted small" hidden>Нічого не знайдено. Спробуй іншу назву або обери «Усі».</p>
       </section>
-      <section class="section" style="margin-top:28px">
-        <h4>Конструктор</h4>
-        <div class="chips scroll" style="margin-bottom:12px">${catsWithModels.map((c) => `<a class="chip ${c.id === cid ? 'on' : ''}" href="#/compare?c=${c.id}">${esc(c.name)}</a>`).join('')}</div>
-        <div class="chips" style="margin-bottom:14px">${ms.map((m) => `<button class="chip ${sel.includes(m.id) ? 'on' : ''}" data-cmp="${m.id}" data-cat="${cid}">${esc(m.name)}</button>`).join('')}</div>
+
+      ${sel.length >= 2 ? `
+      <section class="section">
+        ${presetHit ? `<div class="callout info"><strong>Є готове порівняння з поясненням експерта</strong><a href="#/compare/${presetHit.id}">${esc(presetHit.title)} ›</a></div>` : ''}
         <label class="toggle" style="margin-bottom:14px"><input type="checkbox" data-action="diffonly" ${q.diff ? 'checked' : ''}> Лише відмінності</label>
         <div id="cmp-table">${compareTable(sel, !!q.diff)}</div>
+      </section>
+      <section class="section">${diffSummary(sel)}</section>` : `<div class="empty" style="margin-top:20px"><p>${sel.length ? 'Додай ще хоча б одну модель — і з’явиться таблиця та відмінності.' : 'Обери дві або більше моделей.'}</p></div>`}
+
+      <section class="section">
+        ${related.length ? `<h4>Схожі готові порівняння</h4><div class="chips scroll" style="margin-bottom:16px">${related.map((x) => `<a class="chip" href="#/compare/${x.id}">${esc(x.title)}</a>`).join('')}</div>` : ''}
+        <h4>Усі готові порівняння з поясненням експерта</h4>
+        <div class="chips scroll">${DB.comparisons.map((x) => `<a class="chip" href="#/compare/${x.id}">${esc(x.title)}</a>`).join('')}</div>
       </section>
     `);
   };
@@ -750,7 +829,7 @@
 
   /* ---------- Події ---------- */
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-action],[data-opt],[data-fc],[data-sim],[data-cmp],[data-done],[data-sf],[data-q],[data-jump]');
+    const t = e.target.closest('[data-action],[data-opt],[data-fc],[data-sim],[data-cmp],[data-cmpcat],[data-done],[data-sf],[data-q],[data-jump]');
     if (!t) { if (e.target.id === 'search') closeSearch(); if (e.target.id === 'drawer') drawer(false); return; }
     if (t.dataset.opt !== undefined) return answer(+t.dataset.opt);
     if (t.dataset.fc !== undefined) return fcGrade(t.dataset.fc === '1');
@@ -760,14 +839,14 @@
     if (t.dataset.jump) { e.preventDefault(); const el = document.getElementById(t.dataset.jump); if (el) el.scrollIntoView({ behavior: 'smooth' }); return; }
     if (t.dataset.done) { const id = t.dataset.done; S.done[id] = !S.done[id]; if (S.done[id]) { addXP(20); toast('Урок пройдено · +20 XP'); } save(); return route(); }
     if (t.dataset.cmp) {
-      const { q } = parseHash(); const cid = t.dataset.cat;
-      let sel = (q.m || '').split(',').filter((id) => MOD[id] && MOD[id].cat === cid);
-      if (!sel.length) sel = modelsOf(cid).slice(0, 2).map((m) => m.id);
+      const { q } = parseHash();
+      let sel = uniq((q.m || '').split(',').filter((id) => MOD[id]));
       const id = t.dataset.cmp;
-      if (sel.includes(id)) sel = sel.filter((x) => x !== id); else { if (sel.length >= 4) { toast('Можна порівнювати до 4 моделей'); return; } sel.push(id); }
-      location.hash = `#/compare?c=${cid}&m=${sel.join(',')}${q.diff ? '&diff' : ''}`;
+      if (sel.includes(id)) sel = sel.filter((x) => x !== id); else { if (sel.length >= 4) { toast('Можна порівнювати до 4 моделей — прибери одну'); return; } sel.push(id); }
+      location.hash = `#/compare?m=${sel.join(',')}${CMPF.cat ? '&c=' + CMPF.cat : ''}${q.diff ? '&diff' : ''}`;
       return;
     }
+    if (t.dataset.cmpcat !== undefined) { CMPF.cat = t.dataset.cmpcat; $('[data-cmpcat]').forEach((c) => c.classList.toggle('on', c.dataset.cmpcat === CMPF.cat)); return cmpFilter(); }
     const a = t.dataset.action;
     if (a === 'search') { e.preventDefault(); return openSearch(); }
     if (a === 'search-close') return closeSearch();
@@ -790,6 +869,7 @@
   });
   document.addEventListener('input', (e) => {
     if (e.target.id === 'search-input') doSearch(e.target.value);
+    if (e.target.id === 'cmp-q') { CMPF.q = e.target.value; if (CMPF.q && CMPF.cat) { CMPF.cat = ''; $('[data-cmpcat]').forEach((c) => c.classList.toggle('on', c.dataset.cmpcat === '')); } cmpFilter(); }
     if (e.target.dataset.notes) { S.notes[e.target.dataset.notes] = e.target.value; clearTimeout(window._ns); window._ns = setTimeout(save, 400); }
   });
   document.addEventListener('keydown', (e) => {
